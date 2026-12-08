@@ -1,5 +1,5 @@
 package {
-    name: "noqeri/dhow"
+    name: "noqeri/http"
     version: "1.1.0"
     edition: "2026"
     entry: "src/http.noqeri"
@@ -9,6 +9,6 @@ package {
 }
 
 dependencies {
-    net: "noqeri/sock@1.1.0"
-    std_io: "noqeri/stdio@1.1.0"
+    net: "noqeri/net@1.1.0"
+    std_io: "noqeri/std-io@1.1.0"
 }

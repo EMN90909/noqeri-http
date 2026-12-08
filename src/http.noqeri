@@ -228,7 +228,7 @@ export function httpFormatStatusLine(status: int, dst: []u8): usize {
     return 0 as usize
 }
 
-// Dhow is the canonical package name. These aliases keep the original HTTP
+// noqeri-http is the canonical package name. These aliases keep the original HTTP
 // vocabulary available while exposing the approved ecosystem surface.
 export function dhowStatusClass(status: int): int { return httpStatusClass(status) }
 export function dhowHeaderValid(name: []u8, value: []u8): bool { return httpHeaderCheckPair(name, value) }

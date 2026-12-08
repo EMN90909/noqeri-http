@@ -1,4 +1,4 @@
-# Dhow
+# noqeri-http
 
 Canonical Noqeri ecosystem package for **HTTP client and server**.
 
