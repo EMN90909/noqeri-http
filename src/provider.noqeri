@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+module noqeri.http.provider
+@abi("C") extern function nq_http_session(): u64
+@abi("C") extern function nq_http_close(handle: u64): void
+@abi("C") extern function nq_http_request(handle: u64, method: string, url: string, body: *u8, bodyLength: usize, output: *u8, capacity: usize, timeoutMs: i32, caFile: string, status: *i64): isize
+// Sessions reuse connections. Use one thread at a time per session.
+// Response bytes and HTTP status are separate; discard partial output on error.
+// No automatic redirects; certificate and hostname verification always enabled.
+export function httpClientSession(): u64 { return nq_http_session() }
+export function httpClientClose(handle: u64): void { nq_http_close(handle) }
+export function httpClientRequest(handle: u64, method: string, url: string, body: *u8, bodyLength: usize, output: *u8, capacity: usize, timeoutMs: i32, caFile: string, status: *i64): isize {
+    return nq_http_request(handle, method, url, body, bodyLength, output, capacity, timeoutMs, caFile, status)
+}
