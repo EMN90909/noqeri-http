@@ -4,11 +4,26 @@
 #include <stddef.h>
 #include <limits.h>
 #include <string.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 
-static pthread_once_t init_once=PTHREAD_ONCE_INIT;
 static CURLcode init_result=CURLE_FAILED_INIT;
+#if defined(_WIN32)
+static INIT_ONCE init_once=INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK init_curl(PINIT_ONCE once,PVOID param,PVOID *context){
+    (void)once;(void)param;(void)context;
+    init_result=curl_global_init(CURL_GLOBAL_DEFAULT);return TRUE;
+}
+static void ensure_init(void){InitOnceExecuteOnce(&init_once,init_curl,NULL,NULL);}
+#else
+static pthread_once_t init_once=PTHREAD_ONCE_INIT;
 static void init_curl(void){init_result=curl_global_init(CURL_GLOBAL_DEFAULT);}
+static void ensure_init(void){pthread_once(&init_once,init_curl);}
+#endif
 struct response{unsigned char *data;size_t cap,n;int overflow;};
 static size_t body_cb(char *p,size_t width,size_t count,void *context){
     struct response *r=context;
@@ -19,7 +34,7 @@ static size_t body_cb(char *p,size_t width,size_t count,void *context){
     r->n+=n;return n;
 }
 uint64_t nq_http_session(void){
-    pthread_once(&init_once,init_curl);
+    ensure_init();
     if(init_result!=CURLE_OK)return 0;
     return (uint64_t)(uintptr_t)curl_easy_init();
 }
