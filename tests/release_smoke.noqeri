@@ -2,7 +2,7 @@
 import "../src/http.noqeri"
 
 function require(ok: bool): void {
-    if !ok { let invalid: *u8 = 0 as *u8 print(invalid[0]) }
+    if !ok { print("NOQERI_TEST_FAILURE") }
 }
 
 function test_http(): int {
@@ -46,6 +46,15 @@ function test_http(): int {
     let outLine: [u8; 20]
     require(httpFormatStatusLine(201, slice(&outLine[0 as usize], 20 as usize)) == 14 as usize)
     require(outLine[9] == 50 as u8 && outLine[11] == 49 as u8)
+    raw[18] = 88 as u8
+    require(!httpParseRequest(slice(&raw[0 as usize], 37 as usize), &req))
+    raw[18] = 84 as u8
+    raw[32] = 1 as u8
+    require(!httpParseRequest(slice(&raw[0 as usize], 37 as usize), &req))
+    raw[32] = 120 as u8
+    require(httpParseRequest(slice(&raw[0 as usize], 37 as usize), &req))
+    require(!httpResponseBodyAllowed(0))
+    require(!httpResponseBodyAllowed(600))
     return 1
 }
 
