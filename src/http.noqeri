@@ -11,6 +11,8 @@ record HttpParsedRequest {
     headerCount: usize
     bodyStart: usize
     bodyLen: usize
+    chunked: bool
+    decodedBodyLen: usize
 }
 
 export function httpStatus(): int { return 200 }
@@ -74,8 +76,7 @@ export function httpRequestMethodBytesValid(method: []u8): bool {
 }
 
 export function httpRequestMethodValid(method: string): bool {
-    let n: usize = textLength(method)
-    return n >= 3 as usize && n <= 7 as usize
+    return method == "GET" || method == "POST" || method == "PUT" || method == "HEAD" || method == "DELETE" || method == "PATCH" || method == "OPTIONS"
 }
 
 export function httpResponseBodyAllowed(status: int): bool {
@@ -89,7 +90,86 @@ export function httpMethodCode(raw: []u8, start: usize, count: usize): int {
     if count == 3 as usize && raw[start] == 80 as u8 && raw[start + 1 as usize] == 85 as u8 && raw[start + 2 as usize] == 84 as u8 { return 3 } // PUT
     if count == 4 as usize && raw[start] == 72 as u8 && raw[start + 1 as usize] == 69 as u8 && raw[start + 2 as usize] == 65 as u8 && raw[start + 3 as usize] == 68 as u8 { return 4 } // HEAD
     if count == 6 as usize && raw[start] == 68 as u8 && raw[start + 1 as usize] == 69 as u8 && raw[start + 2 as usize] == 76 as u8 && raw[start + 3 as usize] == 69 as u8 && raw[start + 4 as usize] == 84 as u8 && raw[start + 5 as usize] == 69 as u8 { return 5 } // DELETE
+    if count == 5 as usize && raw[start] == 80 as u8 && raw[start + 1 as usize] == 65 as u8 && raw[start + 2 as usize] == 84 as u8 && raw[start + 3 as usize] == 67 as u8 && raw[start + 4 as usize] == 72 as u8 { return 6 }
+    if count == 7 as usize && raw[start] == 79 as u8 && raw[start + 1 as usize] == 80 as u8 && raw[start + 2 as usize] == 84 as u8 && raw[start + 3 as usize] == 73 as u8 && raw[start + 4 as usize] == 79 as u8 && raw[start + 5 as usize] == 78 as u8 && raw[start + 6 as usize] == 83 as u8 { return 7 }
     return 0
+}
+
+// Strict one-message HTTP/1.x framing. Ambiguous framing fails closed.
+function httpLower(c: u8): u8 {
+    if c >= 65 as u8 && c <= 90 as u8 { return c + 32 as u8 }
+    return c
+}
+function httpHeaderKind(raw: []u8, start: usize, end: usize): int {
+    let n: usize = end - start
+    if n == 14 as usize && httpLower(raw[start]) == 99 as u8 && httpLower(raw[start + 1 as usize]) == 111 as u8 && httpLower(raw[start + 2 as usize]) == 110 as u8 && httpLower(raw[start + 3 as usize]) == 116 as u8 && httpLower(raw[start + 4 as usize]) == 101 as u8 && httpLower(raw[start + 5 as usize]) == 110 as u8 && httpLower(raw[start + 6 as usize]) == 116 as u8 && httpLower(raw[start + 7 as usize]) == 45 as u8 && httpLower(raw[start + 8 as usize]) == 108 as u8 && httpLower(raw[start + 9 as usize]) == 101 as u8 && httpLower(raw[start + 10 as usize]) == 110 as u8 && httpLower(raw[start + 11 as usize]) == 103 as u8 && httpLower(raw[start + 12 as usize]) == 116 as u8 && httpLower(raw[start + 13 as usize]) == 104 as u8 { return 1 }
+    if n == 17 as usize && httpLower(raw[start]) == 116 as u8 && httpLower(raw[start + 1 as usize]) == 114 as u8 && httpLower(raw[start + 2 as usize]) == 97 as u8 && httpLower(raw[start + 3 as usize]) == 110 as u8 && httpLower(raw[start + 4 as usize]) == 115 as u8 && httpLower(raw[start + 5 as usize]) == 102 as u8 && httpLower(raw[start + 6 as usize]) == 101 as u8 && httpLower(raw[start + 7 as usize]) == 114 as u8 && httpLower(raw[start + 8 as usize]) == 45 as u8 && httpLower(raw[start + 9 as usize]) == 101 as u8 && httpLower(raw[start + 10 as usize]) == 110 as u8 && httpLower(raw[start + 11 as usize]) == 99 as u8 && httpLower(raw[start + 12 as usize]) == 111 as u8 && httpLower(raw[start + 13 as usize]) == 100 as u8 && httpLower(raw[start + 14 as usize]) == 105 as u8 && httpLower(raw[start + 15 as usize]) == 110 as u8 && httpLower(raw[start + 16 as usize]) == 103 as u8 { return 2 }
+    if n == 4 as usize && httpLower(raw[start]) == 104 as u8 && httpLower(raw[start + 1 as usize]) == 111 as u8 && httpLower(raw[start + 2 as usize]) == 115 as u8 && httpLower(raw[start + 3 as usize]) == 116 as u8 { return 3 }
+    return 0
+}
+function httpOws(c: u8): bool { return c == 32 as u8 || c == 9 as u8 }
+function httpHex(c: u8): int {
+    if c >= 48 as u8 && c <= 57 as u8 { return (c - 48 as u8) as int }
+    let low: u8 = httpLower(c)
+    if low >= 97 as u8 && low <= 102 as u8 { return (low - 87 as u8) as int }
+    return -1
+}
+function httpChunkLength(raw: []u8, start: usize, next: *usize): isize {
+    let i: usize = start
+    let size: usize = 0 as usize
+    let digits: usize = 0 as usize
+    while i < len(raw) && raw[i] != 13 as u8 {
+        let h: int = httpHex(raw[i])
+        // Bounded strict subset: extensions are deliberately rejected.
+        if h < 0 || digits >= 8 as usize || size > (16777216 as usize - h as usize) / 16 as usize { return -1 as isize }
+        size = size * 16 as usize + h as usize
+        digits = digits + 1 as usize
+        i = i + 1 as usize
+    }
+    if digits == 0 as usize || i >= len(raw) || len(raw) - i < 2 as usize || raw[i + 1 as usize] != 10 as u8 { return -1 as isize }
+    next[0 as usize] = i + 2 as usize
+    return size as isize
+}
+// Validate all framing before exposing data. Empty trailers only; no pipelining.
+function httpChunkedSize(raw: []u8, start: usize): isize {
+    if start >= len(raw) { return -1 as isize }
+    let cur: usize = start
+    let total: usize = 0 as usize
+    let chunks: usize = 0 as usize
+    while cur < len(raw) {
+        let next: usize = 0 as usize
+        let n: isize = httpChunkLength(raw, cur, &next)
+        if n < 0 as isize { return -1 as isize }
+        cur = next
+        if n == 0 as isize {
+            if len(raw) - cur == 2 as usize && raw[cur] == 13 as u8 && raw[cur + 1 as usize] == 10 as u8 { return total as isize }
+            return -1 as isize
+        }
+        let size: usize = n as usize
+        if chunks >= 65536 as usize || size > 16777216 as usize - total || size > len(raw) - cur || len(raw) - cur - size < 2 as usize { return -1 as isize }
+        cur = cur + size
+        if raw[cur] != 13 as u8 || raw[cur + 1 as usize] != 10 as u8 { return -1 as isize }
+        cur = cur + 2 as usize
+        total = total + size
+        chunks = chunks + 1 as usize
+    }
+    return -1 as isize
+}
+export function httpDecodeChunked(raw: []u8, dst: []u8): isize {
+    let total: isize = httpChunkedSize(raw, 0 as usize)
+    if total < 0 as isize || total as usize > len(dst) { return -1 as isize }
+    let cur: usize = 0 as usize
+    let written: usize = 0 as usize
+    while written < total as usize {
+        let next: usize = 0 as usize
+        let n: isize = httpChunkLength(raw, cur, &next)
+        if n <= 0 as isize { return -1 as isize }
+        let j: usize = 0 as usize
+        while j < n as usize { dst[written + j] = raw[next + j] j = j + 1 as usize }
+        written = written + n as usize
+        cur = next + n as usize + 2 as usize
+    }
+    return total
 }
 
 export function httpParseRequest(raw: []u8, out: *HttpParsedRequest): bool {
@@ -103,6 +183,9 @@ export function httpParseRequest(raw: []u8, out: *HttpParsedRequest): bool {
     out.headerCount = 0 as usize
     out.bodyStart = len(raw)
     out.bodyLen = 0 as usize
+    out.chunked = false
+    out.decodedBodyLen = 0 as usize
+    if len(raw) > 16842752 as usize { return false }
 
     let i: usize = 0 as usize
     while i < len(raw) && raw[i] != 32 as u8 {
@@ -135,12 +218,29 @@ export function httpParseRequest(raw: []u8, out: *HttpParsedRequest): bool {
     if raw[i + 1 as usize] != 72 as u8 || raw[i + 2 as usize] != 84 as u8 || raw[i + 3 as usize] != 84 as u8 || raw[i + 4 as usize] != 80 as u8 || raw[i + 5 as usize] != 47 as u8 || raw[i + 6 as usize] != 49 as u8 || raw[i + 7 as usize] != 46 as u8 { return false }
     if raw[i + 8 as usize] != 48 as u8 && raw[i + 8 as usize] != 49 as u8 { return false }
     if raw[i + 9 as usize] != 13 as u8 || raw[i + 10 as usize] != 10 as u8 { return false }
+    let requireHost: bool = raw[i + 8 as usize] == 49 as u8
     i = i + 11 as usize
+    let haveHost: bool = false
+    let haveLength: bool = false
+    let haveTransfer: bool = false
+    let contentLength: usize = 0 as usize
 
     while i < len(raw) {
+        if i > 65536 as usize { return false }
         if i + 1 as usize < len(raw) && raw[i] == 13 as u8 && raw[i + 1 as usize] == 10 as u8 {
             out.bodyStart = i + 2 as usize
             out.bodyLen = len(raw) - out.bodyStart
+            if requireHost && !haveHost || haveLength && haveTransfer { return false }
+            if haveTransfer {
+                if !requireHost { return false }
+                let decoded: isize = httpChunkedSize(raw, out.bodyStart)
+                if decoded < 0 as isize { return false }
+                out.chunked = true
+                out.decodedBodyLen = decoded as usize
+            } else {
+                if out.bodyLen != contentLength { return false }
+                out.decodedBodyLen = contentLength
+            }
             out.valid = true
             return true
         }
@@ -157,6 +257,36 @@ export function httpParseRequest(raw: []u8, out: *HttpParsedRequest): bool {
         while k < colon {
             if !httpHeaderNameByteValid(raw[k]) { return false }
             k = k + 1 as usize
+        }
+        let kind: int = httpHeaderKind(raw, lineStart, colon)
+        let first: usize = colon + 1 as usize
+        let last: usize = i
+        while first < last && httpOws(raw[first]) { first = first + 1 as usize }
+        while last > first && httpOws(raw[last - 1 as usize]) { last = last - 1 as usize }
+        if kind == 1 {
+            if haveLength || haveTransfer || first == last { return false }
+            haveLength = true
+            let j: usize = first
+            while j < last {
+                let c: u8 = raw[j]
+                if c < 48 as u8 || c > 57 as u8 { return false }
+                let digit: usize = (c - 48 as u8) as usize
+                if contentLength > (16777216 as usize - digit) / 10 as usize { return false }
+                contentLength = contentLength * 10 as usize + digit
+                j = j + 1 as usize
+            }
+        } else if kind == 2 {
+            if haveTransfer || haveLength || last - first != 7 as usize { return false }
+            if !(httpLower(raw[first]) == 99 as u8 && httpLower(raw[first + 1 as usize]) == 104 as u8 && httpLower(raw[first + 2 as usize]) == 117 as u8 && httpLower(raw[first + 3 as usize]) == 110 as u8 && httpLower(raw[first + 4 as usize]) == 107 as u8 && httpLower(raw[first + 5 as usize]) == 101 as u8 && httpLower(raw[first + 6 as usize]) == 100 as u8) { return false }
+            haveTransfer = true
+        } else if kind == 3 {
+            if haveHost || first == last { return false }
+            let j: usize = first
+            while j < last {
+                if httpOws(raw[j]) || raw[j] == 44 as u8 { return false }
+                j = j + 1 as usize
+            }
+            haveHost = true
         }
         out.headerCount = out.headerCount + 1 as usize
         if out.headerCount > 64 as usize { return false }
@@ -213,7 +343,7 @@ export function httpFindQueryParam(query: []u8, key: []u8, outStart: *usize, out
 }
 
 export function httpFormatStatusLine(status: int, dst: []u8): usize {
-    if len(dst) < 14 as usize { return 0 as usize }
+    if len(dst) < 15 as usize { return 0 as usize }
     // "HTTP/1.1 XXX\r\n"
     dst[0] = 72 as u8 dst[1] = 84 as u8 dst[2] = 84 as u8 dst[3] = 80 as u8
     dst[4] = 47 as u8 dst[5] = 49 as u8 dst[6] = 46 as u8 dst[7] = 49 as u8
@@ -223,9 +353,10 @@ export function httpFormatStatusLine(status: int, dst: []u8): usize {
     dst[9] = (48 + (s / 100)) as u8
     dst[10] = (48 + ((s / 10) % 10)) as u8
     dst[11] = (48 + (s % 10)) as u8
-    dst[12] = 13 as u8
-    if len(dst) > 13 as usize { dst[13] = 10 as u8 return 14 as usize }
-    return 0 as usize
+    dst[12] = 32 as u8
+    dst[13] = 13 as u8
+    dst[14] = 10 as u8
+    return 15 as usize
 }
 
 // noqeri-http is the canonical package name. These aliases keep the original HTTP
