@@ -1,0 +1,18 @@
+import "../src/provider.noqeri"
+function require(ok: bool): void { if !ok { print("NOQERI_TEST_FAILURE") } }
+let h: u64 = httpClientSession()
+require(h != 0 as u64)
+let buf: [u8; 64]
+let status: i64 = 0 as i64
+require(httpClientRequest(h, "GET", "http://127.0.0.1:18084/hello", null, 0 as usize, &buf[0 as usize], 64 as usize, 3000 as i32, "", &status) == 5 as isize)
+require(status == 200 as i64 && buf[0 as usize] == 104 as u8 && buf[4 as usize] == 111 as u8)
+let msg: [u8; 3] = [65 as u8, 66 as u8, 67 as u8]
+require(httpClientRequest(h, "POST", "http://127.0.0.1:18084/echo", &msg[0 as usize], 3 as usize, &buf[0 as usize], 64 as usize, 3000 as i32, "", &status) == 3 as isize)
+require(status == 200 as i64 && buf[0 as usize] == 65 as u8 && buf[2 as usize] == 67 as u8)
+require(httpClientRequest(h, "GET", "http://127.0.0.1:18084/hello", null, 0 as usize, &buf[0 as usize], 1 as usize, 3000 as i32, "", &status) == -4 as isize)
+require(status == 0 as i64)
+require(httpClientRequest(h, "GET", "https://localhost:18085/hello", null, 0 as usize, &buf[0 as usize], 64 as usize, 3000 as i32, "../fixture-cert.pem", &status) == 5 as isize)
+require(status == 200 as i64)
+require(httpClientRequest(h, "GET", "https://127.0.0.1:18085/hello", null, 0 as usize, &buf[0 as usize], 64 as usize, 3000 as i32, "../fixture-cert.pem", &status) < 0 as isize)
+httpClientClose(h)
+print("provider tests: OK")
